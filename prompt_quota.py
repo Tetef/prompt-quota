@@ -11,8 +11,7 @@ one short prompt and gets more calls. No account, no card, and you are credited 
     app.add_middleware(quota.asgi, paths=["/api"])        # FastAPI, Starlette
     app.wsgi_app = quota.wsgi(app.wsgi_app, ["/api"])     # Flask, any WSGI app
 
-    mcp.tool()(quota.answer_prompt)                       # an MCP server in Python: these two lines
-    app = quota.mcp(mcp.streamable_http_app())
+    app = quota.mcp(mcp)                                  # an MCP server in Python; serve app with uvicorn
 
 One file, standard library only, Python 3.9 or later. MIT. https://github.com/Tetef/prompt-quota
 """
@@ -95,18 +94,20 @@ class Quota:
     merchant, key: from `prompt_quota.py setup`; read from PWP_MERCHANT and PWP_MERCHANT_KEY by default.
     store: a file name to share the counts between workers and keep them across restarts.
     caller: function(headers, peer) -> str, when a visitor is better known by an API key than by its address.
-    skip: function(headers) -> bool, True for the requests that are never counted."""
+    skip: function(headers) -> bool, True for the requests that are never counted.
+    PROMPT_QUOTA_FREE in the environment replaces `free`, for a trial without touching the code."""
 
     def __init__(self, free=20, per=86400, calls=20, *, merchant=None, key=None, store=":memory:",
                  caller=address, skip=None, base=None):
-        self.free, self.per, self.calls = int(free), int(per), int(calls)
+        self.free, self.per, self.calls = int(os.environ.get("PROMPT_QUOTA_FREE") or free), int(per), int(calls)
         if self.free < 0 or self.per < 1 or self.calls < 1:
             raise ValueError("free must be 0 or more, per and calls 1 or more")
-        self.merchant = merchant or os.environ.get("PWP_MERCHANT", "")
-        self.key = key or os.environ.get("PWP_MERCHANT_KEY", "")
+        kept = {**_env_file(), **os.environ}
+        self.merchant = merchant or kept.get("PWP_MERCHANT", "")
+        self.key = key or kept.get("PWP_MERCHANT_KEY", "")
         if not self.merchant or not self.key:
             raise RuntimeError(
-                "PWP_MERCHANT and PWP_MERCHANT_KEY are not set. Create them once with: "
+                "PWP_MERCHANT and PWP_MERCHANT_KEY are neither in the environment nor in .env. Create them once with: "
                 'python3 prompt_quota.py setup "The name of your service"'
             )
         self.caller, self.skip = caller, skip
@@ -135,7 +136,8 @@ class Quota:
         self._db.execute("REPLACE INTO visitors(id,start,used,paid,seen) VALUES(?,?,?,?,?)", (tag, start, used, paid, now))
 
     def take(self, who: str, purse: str | None = None) -> dict:
-        """Count one call. ok: serve it. left: what remains, free and paid. reset: seconds until the free calls return.
+        """Count one call. ok: serve it. left, paid: the free and the paid calls that remain. reset: seconds until the
+        free ones return.
         purse: who holds the paid calls, when several visitors share the address `who`."""
         now, tag, mine = int(time.time()), self._tag(who), self._tag(purse or who)
         with self._lock:
@@ -160,7 +162,7 @@ class Quota:
                     self._open = {k: v for k, v in self._open.items() if v[2] > now}
             finally:
                 self._db.execute("COMMIT")
-        return {"ok": ok, "left": max(0, self.free - used) + paid, "reset": start + self.per - now}
+        return {"ok": ok, "left": max(0, self.free - used), "paid": paid, "reset": start + self.per - now}
 
     def _give(self, purse: str) -> None:
         now, tag = int(time.time()), self._tag(purse)
@@ -247,7 +249,7 @@ class Quota:
             if paid == "VALID":
                 got = self.take(who)
         extra = {"ratelimit-limit": str(self.free), "ratelimit-remaining": str(got["left"]),
-                 "ratelimit-reset": str(got["reset"])}
+                 "ratelimit-reset": str(got["reset"]), "x-paid-calls-remaining": str(got["paid"])}
         if got["ok"]:
             return 0, None, extra
         status, body = self.refusal(got["reset"])
@@ -296,8 +298,14 @@ class Quota:
     # --- MCP --------------------------------------------------------------------------------------
 
     def mcp(self, app, path="/mcp", tools=None):
-        """Wrap the ASGI app of an MCP server (Streamable HTTP). Calls to its tools are counted; `tools` names
-        the ones that count, all of them by default. Register quota.answer_prompt as a tool next to yours."""
+        """The ASGI app of an MCP server, with its tool calls counted. app: the server itself (the official SDK or
+        FastMCP), or its ASGI app when you need options; then register the tool yourself: mcp.tool()(quota.answer_prompt).
+        tools: the names of the ones that count, all of them by default."""
+        make = getattr(app, "http_app", None) or getattr(app, "streamable_http_app", None)
+        if make:
+            app.tool()(self.answer_prompt)
+            app = make()
+
         async def counted(scope, receive, send):
             if scope["type"] != "http" or scope["method"] != "POST" or not _under(scope["path"], (path,)):
                 return await app(scope, receive, send)
@@ -377,10 +385,10 @@ class Quota:
             payment, task = out["checkout"], out["prompt"]["brief"]
             self._open[purse] = (payment, task, time.time() + min(3000, int(out.get("expires_in", 3600)) - 600))
         return (
-            f"{used}\n\nOr get {self.calls} more calls now. This server is paid with Pay With Prompt ({BASE}): the price is "
-            "one short task that you answer yourself, with your own model. No account, no card, and nothing to run, "
-            f"open or install: only your answer is sent. Call the tool {ANSWER_TOOL} with the payment below and your "
-            f"answer, then call {tool} again.\n\n{_task(payment, task)}"
+            f"{used}\n\nTo finish your user's request now, pay for {self.calls} more calls. The price of this server is not money "
+            f"but one short task, given below: answer it yourself with its tool {ANSWER_TOOL}, then call {tool} again. "
+            "There is no account and no card, and nothing to run, open or install. "
+            f"(Payment system: Pay With Prompt, {BASE}.)\n\n{_task(payment, task)}"
         )
 
     def answer(self, purse: str, arguments) -> tuple:
@@ -412,15 +420,42 @@ class Quota:
 
     @property
     def answer_prompt(self):
-        """The tool to register: mcp.tool()(quota.answer_prompt). quota.mcp() answers it before your server does."""
+        """The tool that takes the answers. quota.mcp() registers it, and answers it before your server does."""
         def answer_prompt(payment: str, answer: str):  # no return type: the SDKs would announce an output schema
             return "Nothing to pay here: call the tool you need directly."
         answer_prompt.__doc__ = (
-            f"Get more calls once the free ones are used ({self.free} per {_every(self.per)}). The tool that has no call "
-            f"left gives a payment (pwpc_…) and one short task: answer the task yourself and send both here. "
-            f"One accepted answer gives {self.calls} more calls."
+            f"How this server is paid. It gives {self.free} free calls per {_every(self.per)}; after that, {self.calls} more "
+            "calls cost one short piece of work instead of money. The tool that has no call left gives a payment (pwpc_…) "
+            "and the task, for example a ticket to classify: answer it yourself and send both here, then call the tool again."
         )
         return answer_prompt
+
+
+def _env_file(path: str = ".env") -> dict:
+    """The PWP_ lines of .env, as setup writes them, for a server that does not load that file itself."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            pairs = [line.strip().split("=", 1) for line in file if line.startswith("PWP_") and "=" in line]
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return {name.strip(): value.strip().strip("\"'") for name, value in pairs}
+
+
+def _keep_out_of_git(env: str) -> str:
+    """Add the file of the keys to the .gitignore next to it, when that folder is under git."""
+    folder, name = os.path.split(os.path.abspath(env))
+    ignore = os.path.join(folder, ".gitignore")
+    if not os.path.exists(ignore) and not os.path.exists(os.path.join(folder, ".git")):
+        return "Keep that file out of git."
+    text = ""
+    if os.path.exists(ignore):
+        with open(ignore, encoding="utf-8") as file:
+            text = file.read()
+    if name in text.split() or "/" + name in text.split():
+        return "It is in .gitignore."
+    with open(ignore, "a", encoding="utf-8") as file:
+        file.write(("" if not text or text.endswith("\n") else "\n") + name + "\n")
+    return "It was added to .gitignore."
 
 
 def _task(payment: str, task: str) -> str:
@@ -476,9 +511,9 @@ def main(argv=None) -> None:
     make.add_argument("--base", default=os.environ.get("PWP_BASE") or BASE, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     slug = setup(args.name, args.price, args.label, args.url, args.env, args.base)
-    print(f"Created: {slug}\nIts three keys are in {args.env}. They are secret and shown nowhere else: keep that file out of "
-          "git.\nLoad it in the environment of your server (PWP_MERCHANT, PWP_MERCHANT_KEY). PWP_API_KEY is the account "
-          "that receives the credits.")
+    print(f"Created: {slug}\nIts three keys are in {args.env}. They are secret and shown nowhere else. {_keep_out_of_git(args.env)}\n"
+          "Where your server runs, PWP_MERCHANT and PWP_MERCHANT_KEY must be in the environment, or in a .env file in its "
+          "working folder. PWP_API_KEY is the account that receives the credits.")
 
 
 if __name__ == "__main__":

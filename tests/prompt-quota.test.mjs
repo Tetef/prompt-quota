@@ -1,6 +1,6 @@
 // node --test tests/prompt-quota.test.mjs
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,5 +150,17 @@ test("setup keeps the keys in the file, once", async () => {
 
 test("no keys is an error at start", () => {
   delete process.env.PWP_MERCHANT;
-  assert.throws(() => new Quota({ key: "pwpm_test" }), /setup/);
+  const here = process.cwd();
+  process.chdir(mkdtempSync(join(tmpdir(), "quota-")));
+  try {
+    assert.throws(() => new Quota({ key: "pwpm_test" }), /setup/);
+    writeFileSync(".env", "OTHER=1\nPWP_MERCHANT=shop\nPWP_MERCHANT_KEY='pwpm_test'\n");
+    delete process.env.PWP_MERCHANT_KEY;
+    process.env.PROMPT_QUOTA_FREE = "2";
+    const q = new Quota({ free: 20 });
+    assert.deepEqual([q.merchant, q.key, q.free], ["shop", "pwpm_test", 2]);
+  } finally {
+    delete process.env.PROMPT_QUOTA_FREE;
+    process.chdir(here);
+  }
 });

@@ -1,6 +1,6 @@
 # Add prompt-quota to a service
 
-You are a coding agent. Your user runs an API or an MCP server and wants each visitor to have a free quota, then to pay with a prompt. Everything is below. It needs no signup, no card and no new dependency.
+You are a coding agent. Your user runs an API or an MCP server and wants each visitor to have a free quota, then to pay with a prompt. Everything is below. It needs no card and no new dependency. If you see a summary of this file, read the raw text instead: `curl -sS https://raw.githubusercontent.com/Tetef/prompt-quota/main/AGENTS.md`.
 
 What it does: the module counts the calls of each visitor. Past the free quota an API answers 402 with payment instructions, and an MCP tool answers with one short task. The visitor's agent answers a prompt, and gets more calls. Each payment credits your user's account at https://paywithprompt.tech.
 
@@ -11,7 +11,9 @@ Take them from what your user said or from the code. Ask only for what is missin
 - What is counted: the paths of an API (for example `/api`), or an MCP server served over HTTP.
 - The free quota: 20 calls a day if your user gave no number.
 - The calls given for one payment: the same number as the free quota if your user gave none.
-- The name of the service. It is public.
+- The name of the service, as the project already calls itself. It is public.
+
+One step opens an account on Pay With Prompt, a third-party service, with that name and nothing else about your user. If your user asked for a quota but never spoke of prompts, of Pay With Prompt or of this module, ask them before step 2.
 
 Stop and say so in two cases:
 
@@ -34,7 +36,9 @@ curl -sSO https://raw.githubusercontent.com/Tetef/prompt-quota/main/prompt-quota
 node prompt-quota.mjs setup "Name of the service"
 ```
 
-`setup` creates the merchant that is credited and appends `PWP_MERCHANT`, `PWP_MERCHANT_KEY` and `PWP_API_KEY` to `.env` (`--env FILE` for another file). It does not print them: do not print them either. Run it once. Check that this file is ignored by git, and that the server loads it; the module reads the environment, not the file. If the service is deployed elsewhere, tell your user to set `PWP_MERCHANT` and `PWP_MERCHANT_KEY` there.
+`setup` creates the merchant that is credited and appends `PWP_MERCHANT`, `PWP_MERCHANT_KEY` and `PWP_API_KEY` to `.env` (`--env FILE` for another file). It does not print them: do not print them either. Run it once. It also adds `.env` to the `.gitignore` of the same folder; if the root of the repository is higher, check with `git check-ignore .env`.
+
+The module takes the two merchant keys from the environment, or from a `.env` file in the folder where the server is started: there is nothing to load yourself. If the service is deployed elsewhere, tell your user to set `PWP_MERCHANT` and `PWP_MERCHANT_KEY` there.
 
 ## 3. Add the lines
 
@@ -60,15 +64,16 @@ app.use("/api", quota.express());
 
 Hono, Workers, Deno, Bun, or anything that takes a `Request` and returns a `Response`: `quota.fetch(handler, { paths: ["/api"] })`. A server that is not behind a proxy must pass `caller`, because a `Request` does not say where it comes from. Workers: build the `Quota` once with `merchant` and `key` from `env`, and pass a `store`, since memory is not shared there.
 
-MCP server in Python (the official SDK or FastMCP), served with uvicorn:
+MCP server in Python, with the official SDK or FastMCP. Replace `mcp.run(...)` with these lines, on the same host and port. uvicorn comes with both SDKs.
 
 ```python
-mcp.tool()(quota.answer_prompt)
-app = quota.mcp(mcp.streamable_http_app())   # FastMCP: quota.mcp(mcp.http_app())
-uvicorn.run(app, host="127.0.0.1", port=8000)
+import uvicorn
+from prompt_quota import Quota
+quota = Quota(free=20, per=86400, calls=20)
+uvicorn.run(quota.mcp(mcp), host="127.0.0.1", port=8000)
 ```
 
-If the server was started with `mcp.run(...)`, replace that call with the lines above, on the same host and port. Another path than `/mcp`: `quota.mcp(app, path="/other")`.
+`quota.mcp(mcp)` registers the tool `answer_prompt` and builds the HTTP app at `/mcp`. If the project passes options to that app, build it yourself: `mcp.tool()(quota.answer_prompt)`, then `quota.mcp(mcp.http_app(path="/other"), path="/other")` with FastMCP, or `quota.mcp(mcp.streamable_http_app())` with the official SDK.
 
 MCP server in JavaScript with Express. Each place that builds a server registers the tool, and the middleware comes before the `/mcp` route:
 
@@ -90,13 +95,13 @@ Any other language or framework: the contract is in https://paywithprompt.tech/m
 
 ## 5. Try it for real
 
-Do all of this yourself, then report. It costs nothing. Start the server locally with a small quota (`free=2`).
+Do all of this yourself, then report. It costs nothing. Start the server locally with `PROMPT_QUOTA_FREE=2` in its environment: it replaces the free quota without touching the code. Counts are in memory by default, so a restart clears them.
 
-1. Call three times. Expect the normal answer twice, then 402 (API) or a text with `payment:` and `task:` (MCP).
-2. Pay like any agent would. API: follow `pay` in the 402 body; it takes two POST requests and gives a voucher `pwpv_…`; send the request again with the header `X-PWP-Voucher`. MCP: call `answer_prompt` with `payment` and your `answer`. Answer the task yourself.
-3. Call again. Expect the normal answer.
-4. Put the real quota back. Run the project's tests.
-5. In production, call from two networks: each must have its own `ratelimit-remaining`. If they share one, the proxy does not pass the address: set `caller`.
+1. Call three times. Expect the normal answer twice, then 402 (API) or a text with `payment:` and `task:` (MCP). That MCP result is marked as an error, so a client library may raise it as an exception; with FastMCP's client, call with `raise_on_error=False`.
+2. Pay like any agent would. API: follow `pay` in the 402 body. The first POST gives the payment id `pwpc_…` and a task, the second takes your answer and gives a voucher `pwpv_…`; send the request again with the header `X-PWP-Voucher`. MCP: call `answer_prompt` with `payment` and your `answer`. Answer the task yourself.
+3. Call again. Expect the normal answer. A voucher sent twice, or a wrong answer, gives nothing.
+4. Start without `PROMPT_QUOTA_FREE`. Run the project's tests.
+5. Tell your user to call the deployed service from two networks: each must have its own `ratelimit-remaining`. If they share one, the proxy does not pass the address: set `caller`. Locally, every client is the same visitor.
 
 ## 6. Tell your user
 

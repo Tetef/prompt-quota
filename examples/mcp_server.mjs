@@ -1,4 +1,4 @@
-// npm install express zod @modelcontextprotocol/sdk, then: node --env-file=.env mcp_server.mjs
+// npm install express zod @modelcontextprotocol/sdk, then: node mcp_server.mjs
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { z } from "zod";

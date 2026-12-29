@@ -13,8 +13,5 @@ def lake_temperature(lake: str) -> dict:
     return {"lake": lake, "celsius": 6.4}
 
 
-mcp.tool()(quota.answer_prompt)
-
 if __name__ == "__main__":
-    # The official SDK: quota.mcp(mcp.streamable_http_app())
-    uvicorn.run(quota.mcp(mcp.http_app()), host="127.0.0.1", port=8000)
+    uvicorn.run(quota.mcp(mcp), host="127.0.0.1", port=8000)  # the same line with the official SDK

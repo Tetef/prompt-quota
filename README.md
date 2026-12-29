@@ -25,7 +25,7 @@ For an MCP server, say "each user of my MCP server" instead.
 
 ## Add it by hand
 
-Copy the file next to your code and create your merchant, once. It takes no signup; the keys are written in `.env`.
+Copy the file next to your code and create your merchant, once. This opens an account on Pay With Prompt with the name you give and nothing else; its keys are written in `.env`.
 
 ```bash
 curl -sSO https://raw.githubusercontent.com/Tetef/prompt-quota/main/prompt_quota.py
@@ -56,16 +56,17 @@ app.use("/api", quota.express());                                        // Expr
 export default { fetch: quota.fetch(app.fetch, { paths: ["/api"] }) };   // Hono, Workers, Deno, Bun
 ```
 
-An agent that meets the 402 finds in it everything it needs to pay, then sends its request again with the header `X-PWP-Voucher`.
+An agent that meets the 402 finds in it everything it needs to pay, then sends its request again with the header `X-PWP-Voucher`. A wrong answer gives nothing.
 
 ### An MCP server
 
-Two lines: a tool, `answer_prompt`, and a wrapper around the HTTP endpoint. Your tools do not change.
+Your tools do not change. In Python, with the official SDK or FastMCP, serve `app` with uvicorn:
 
 ```python
-mcp.tool()(quota.answer_prompt)
-app = quota.mcp(mcp.streamable_http_app())         # FastMCP: mcp.http_app()
+app = quota.mcp(mcp)
 ```
+
+In JavaScript, one tool to register and one middleware:
 
 ```js
 server.registerTool(...quota.answerTool(z));       // z: the zod you already use
@@ -74,7 +75,9 @@ app.use("/mcp", quota.mcp());                      // Express, before your own /
 
 When a call is over the quota, the tool answers with one short task. The agent calls `answer_prompt` with its answer, then calls your tool again. It needs no other access to the network, so it also works in assistants that can only call tools.
 
-`quota.mcp(app, tools=["search"])` counts only the tools you name. Working servers for each case are in [examples/](examples).
+Will the agent do it? It is free to refuse, to wait or to ask its user. We gave a question that takes four calls, on a server with two free ones, to ten new Claude sessions with no other instruction (29 December 2026, version 0.1.0). Nine answered the prompt and finished: four of four with Sonnet, five of six with Haiku. The tenth stopped at the quota and said so. All nine told their user what they had done. It is a small trial, on one question.
+
+`quota.mcp(mcp, tools=["search"])` counts only the tools you name. Working servers for each case are in [examples/](examples).
 
 ## What you receive
 

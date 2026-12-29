@@ -1,4 +1,4 @@
-// npm install express, then: node --env-file=.env express_api.mjs
+// npm install express, then: node express_api.mjs
 import express from "express";
 import { Quota } from "../prompt-quota.mjs";
 

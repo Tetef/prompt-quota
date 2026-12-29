@@ -50,7 +50,7 @@ class Counting(Base):
         self.assertTrue(quota.take(B)["ok"])
         now = prompt_quota.time.time()
         with mock.patch.object(prompt_quota.time, "time", lambda: now + 101):
-            self.assertEqual(quota.take(A), {"ok": True, "left": 1, "reset": 100})
+            self.assertEqual(quota.take(A), {"ok": True, "left": 1, "paid": 0, "reset": 100})
 
     def test_a_voucher_is_spent_only_when_it_is_needed(self):
         quota, head = self.quota(), {"x-pwp-voucher": self.pwp.voucher()}
@@ -58,6 +58,8 @@ class Counting(Base):
         self.assertEqual(len(self.pwp.vouchers), 1)
         self.assertEqual([quota.check(head, A)[0] for _ in range(4)], [0, 0, 0, 402])
         self.assertEqual(quota.check({"x-pwp-voucher": "pwpv_made_up"}, A)[0], 402)
+        extra = quota.check({"x-pwp-voucher": self.pwp.voucher()}, A)[2]
+        self.assertEqual((extra["ratelimit-remaining"], extra["x-paid-calls-remaining"]), ("0", "2"))
 
     def test_paid_calls_outlive_the_period(self):
         quota = self.quota(free=0)
@@ -92,9 +94,21 @@ class Counting(Base):
                 self.assertNotIn(A.encode(), file.read())
 
     def test_no_keys_is_an_error_at_start(self):
-        with mock.patch.dict(os.environ, {"PWP_MERCHANT": "", "PWP_MERCHANT_KEY": ""}):
-            with self.assertRaisesRegex(RuntimeError, "setup"):
-                Quota()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"PWP_MERCHANT": "", "PWP_MERCHANT_KEY": ""}):
+            here = os.getcwd()
+            os.chdir(folder)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "setup"):
+                    Quota()
+                for name in ("PWP_MERCHANT", "PWP_MERCHANT_KEY"):
+                    del os.environ[name]
+                with open(".env", "w") as file:
+                    file.write("OTHER=1\nPWP_MERCHANT=shop\nPWP_MERCHANT_KEY='pwpm_test'\n")
+                os.environ["PROMPT_QUOTA_FREE"] = "2"
+                quota = Quota(free=20)
+                self.assertEqual((quota.merchant, quota.key, quota.free), ("shop", "pwpm_test", 2))
+            finally:
+                os.chdir(here)
 
 
 class Http(Base):
@@ -187,6 +201,18 @@ class Mcp(Base):
         self.assertEqual([self.call(quota) for _ in range(3)], [None] * 3)
         self.assertIsNotNone(self.call(quota))
 
+    def test_a_server_object_gets_the_tool_and_is_served(self):
+        for maker in ("http_app", "streamable_http_app"):
+            tools, quota = [], self.quota()
+
+            class Server:
+                def tool(self):
+                    return tools.append
+
+            setattr(Server, maker, lambda self: "the app")
+            self.assertTrue(callable(quota.mcp(Server())))
+            self.assertEqual([t.__name__ for t in tools], ["answer_prompt"])
+
     def test_other_messages_reach_the_server_and_a_batch_hides_nothing(self):
         quota = self.quota(free=0)
         self.assertIsNone(quota.rpc(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}', {}, A))
@@ -203,6 +229,13 @@ class Setup(Base):
             with open(env) as file:
                 self.assertEqual(file.read(), "PWP_MERCHANT=shop\nPWP_MERCHANT_KEY=pwpm_test\nPWP_API_KEY=pwp_test\n")
             self.assertNotIn("pwpm_test", str(said.call_args_list))
+            self.assertIn("Keep that file out of git", str(said.call_args_list))
+            with open(os.path.join(folder, ".gitignore"), "w") as file:
+                file.write("*.pyc")
+            self.assertIn("added", prompt_quota._keep_out_of_git(env))
+            self.assertIn("is in", prompt_quota._keep_out_of_git(env))
+            with open(os.path.join(folder, ".gitignore")) as file:
+                self.assertEqual(file.read(), "*.pyc\n.env\n")
             with self.assertRaises(SystemExit):
                 prompt_quota.main(["setup", "My API", "--env", env, "--base", self.pwp.url])
 

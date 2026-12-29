@@ -28,7 +28,7 @@ export function fromABrowser(headers: Headers): boolean;
 export function setup(name: string, options?: { price?: number; label?: string; url?: string; env?: string; base?: string }): Promise<string>;
 export class Quota {
   constructor(options?: Options);
-  take(who: string, purse?: string): Promise<{ ok: boolean; left: number; reset: number }>;
+  take(who: string, purse?: string): Promise<{ ok: boolean; left: number; paid: number; reset: number }>;
   redeem(who: string, voucher: string): Promise<"VALID" | "REFUSED" | "UNREACHABLE">;
   check(headers: Headers, peer?: string | null): Promise<{ status: number; body: any; headers: Record<string, string> }>;
   express(): Middleware;
