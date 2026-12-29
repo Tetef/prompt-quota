@@ -1,0 +1,15 @@
+{
+  "name": "prompt-quota",
+  "version": "0.1.0",
+  "description": "A free quota, then a prompt: rate limiting for AI agents on a free API or an MCP server, without accounts or cards.",
+  "type": "module",
+  "exports": { ".": { "types": "./prompt-quota.d.mts", "default": "./prompt-quota.mjs" } },
+  "bin": { "prompt-quota": "prompt-quota.mjs" },
+  "files": ["prompt-quota.mjs", "prompt-quota.d.mts"],
+  "scripts": { "test": "node --test tests/prompt-quota.test.mjs" },
+  "engines": { "node": ">=20" },
+  "keywords": ["rate-limit", "quota", "http-402", "mcp", "mcp-server", "ai-agents", "express", "hono", "middleware"],
+  "repository": { "type": "git", "url": "git+https://github.com/Tetef/prompt-quota.git" },
+  "homepage": "https://paywithprompt.tech",
+  "license": "MIT"
+}

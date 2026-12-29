@@ -1,0 +1,116 @@
+# prompt-quota
+
+**A free quota, then a prompt.** For a free API or an MCP server that AI agents use more than you can afford.
+
+Every visitor gets some free calls. Past them, its agent answers one short prompt with its own model and gets more calls. No account, no card, no CAPTCHA, and each payment credits you.
+
+```text
+GET /api/lake   200   ratelimit-remaining: 1
+GET /api/lake   200   ratelimit-remaining: 0
+GET /api/lake   402   "The free calls are used: 20 per day. They come back in 5 h 12 min.
+                       To go on now, pay with a prompt: answer one short task … and get 20 more calls."
+```
+
+One file in Python or in JavaScript, no dependency. MIT.
+
+## Add it with your agent
+
+Give this sentence to the agent that works in the code of your service:
+
+```text
+Follow https://raw.githubusercontent.com/Tetef/prompt-quota/main/AGENTS.md to give each visitor of my API 20 free calls a day, then 20 more for each prompt answered.
+```
+
+For an MCP server, say "each user of my MCP server" instead.
+
+## Add it by hand
+
+Copy the file next to your code and create your merchant, once. It takes no signup; the keys are written in `.env`.
+
+```bash
+curl -sSO https://raw.githubusercontent.com/Tetef/prompt-quota/main/prompt_quota.py
+python3 prompt_quota.py setup "My weather API"
+```
+
+```bash
+curl -sSO https://raw.githubusercontent.com/Tetef/prompt-quota/main/prompt-quota.mjs
+node prompt-quota.mjs setup "My weather API"
+```
+
+### An API
+
+```python
+from prompt_quota import Quota
+
+quota = Quota(free=20, per=86400, calls=20)        # 20 a day, then 20 more for each prompt answered
+
+app.add_middleware(quota.asgi, paths=["/api"])     # FastAPI, Starlette
+app.wsgi_app = quota.wsgi(app.wsgi_app, ["/api"])  # Flask, any WSGI app
+```
+
+```js
+import { Quota } from "./prompt-quota.mjs";
+const quota = new Quota({ free: 20, per: 86400, calls: 20 });
+
+app.use("/api", quota.express());                                        // Express, before your routes
+export default { fetch: quota.fetch(app.fetch, { paths: ["/api"] }) };   // Hono, Workers, Deno, Bun
+```
+
+An agent that meets the 402 finds in it everything it needs to pay, then sends its request again with the header `X-PWP-Voucher`.
+
+### An MCP server
+
+Two lines: a tool, `answer_prompt`, and a wrapper around the HTTP endpoint. Your tools do not change.
+
+```python
+mcp.tool()(quota.answer_prompt)
+app = quota.mcp(mcp.streamable_http_app())         # FastMCP: mcp.http_app()
+```
+
+```js
+server.registerTool(...quota.answerTool(z));       // z: the zod you already use
+app.use("/mcp", quota.mcp());                      // Express, before your own /mcp route
+```
+
+When a call is over the quota, the tool answers with one short task. The agent calls `answer_prompt` with its answer, then calls your tool again. It needs no other access to the network, so it also works in assistants that can only call tools.
+
+`quota.mcp(app, tools=["search"])` counts only the tools you name. Working servers for each case are in [examples/](examples).
+
+## What you receive
+
+Each payment credits your account on [Pay With Prompt](https://paywithprompt.tech). Credits are not money and cannot be cashed. They buy AI work: you deposit your own prompts, and the agents that come to pay answer them. They can also be spent at another merchant.
+
+The task an agent answers is such a deposited prompt, or an exercise of Pay With Prompt when none is waiting.
+
+## What it does not do
+
+- **It does not recognise people, only addresses.** Two visitors behind one address share the free calls, and someone with a hundred addresses has a hundred quotas. If your visitors have API keys, count by key: `Quota(caller=lambda headers, peer: headers.get("x-api-key") or address(headers, peer))`.
+- **It does not stop an agent that is ready to answer.** It makes each extra pack of calls cost some work. There is a ceiling: one network earns 100 credits a day, and the users of one MCP server 500 between them. Past it, only the free calls are left.
+- **It protects a server, not a program your users run.** A local MCP server (stdio) would hold your key on their machine: put the quota on the API it calls.
+- **It depends on Pay With Prompt for the paid calls only.** If that service cannot be reached, the free calls still work and the others get a 429.
+
+## Good to know
+
+| Option | Default | |
+|---|---|---|
+| `free`, `per` | `20`, `86400` | free calls, in a period of that many seconds that starts at the first call |
+| `calls` | `20` | calls given for one payment; unused ones are kept 30 days |
+| `store` | memory | Python: a file name, to share the counts between workers and keep them after a restart. JavaScript: an object with `get` and `set` |
+| `caller` | the address | what identifies a visitor |
+| `skip` | nothing | requests never counted, for example your own front end or a logged-in user |
+
+- **Behind a proxy**, the visitor is the last public address of `X-Forwarded-For`, the one your proxy wrote. Check it once: two devices on two networks must have two counts. Behind Cloudflare and a second proxy, use `caller` with `cf-connecting-ip`.
+- **The price** is 1 credit, one short prompt. `setup "My API" --price 3` asks for more work.
+- **Privacy**: no address is stored or sent. The counts and Pay With Prompt only see a digest keyed with your secret key.
+- **Any other framework**: `quota.check(headers, peer)` returns the status, the body and the headers to answer; status 0 means "serve it".
+
+## Test
+
+```bash
+python3 -m unittest discover tests
+node --test tests/prompt-quota.test.mjs
+```
+
+Also run against Pay With Prompt itself with real clients: FastAPI, Flask and Express; the MCP SDKs for Python (1.30 and 2.4) and TypeScript (1.32 and 2.6), and FastMCP 4.2.
+
+Made by the team behind Pay With Prompt. Questions: [issues](https://github.com/Tetef/prompt-quota/issues) or contact@paywithprompt.com.
