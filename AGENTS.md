@@ -36,7 +36,7 @@ curl -sSO https://raw.githubusercontent.com/Tetef/prompt-quota/main/prompt-quota
 node prompt-quota.mjs setup "Name of the service"
 ```
 
-`setup` creates the merchant that is credited and appends `PWP_MERCHANT`, `PWP_MERCHANT_KEY` and `PWP_API_KEY` to `.env` (`--env FILE` for another file). It does not print them: do not print them either. Run it once. It also adds `.env` to the `.gitignore` of the same folder; if the root of the repository is higher, check with `git check-ignore .env`.
+`setup` creates the merchant that is credited and appends `PWP_MERCHANT`, `PWP_MERCHANT_KEY` and `PWP_API_KEY` to `.env` (`--env FILE` for another file). It does not print them: do not print them either. Run it once. In a folder under git, it also adds `.env` to the `.gitignore` there; if the root of the repository is higher, check with `git check-ignore .env`.
 
 The module takes the two merchant keys from the environment, or from a `.env` file in the folder where the server is started: there is nothing to load yourself. If the service is deployed elsewhere, tell your user to set `PWP_MERCHANT` and `PWP_MERCHANT_KEY` there.
 
