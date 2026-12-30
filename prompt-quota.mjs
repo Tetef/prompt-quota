@@ -18,7 +18,7 @@
  * One file, no dependency, Node 20 or later. MIT. https://github.com/Tetef/prompt-quota
  */
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const BASE = "https://paywithprompt.tech";
 const ANSWER_TOOL = "answer_prompt";
 const IDLE = 30 * 86400; // calls that were paid for are kept this long after the last visit
@@ -120,8 +120,8 @@ export class Quota {
     }
     this.base = (base || env.PWP_BASE || BASE).replace(/\/$/, "");
     this.store = store || new Memory();
-    this._card = [0, null]; // the 402 body of the merchant, and when it was read
     this._open = new Map(); // visitor -> { payment, task, until }: a refused visitor asking again gets the same task
+    this._opening = new Map(); // visitor -> promise: ten refused calls at once open one payment, not ten
     this._held = new Map(); // visitor -> a voucher that could not be spent yet
     this._queue = Promise.resolve();
   }
@@ -215,36 +215,66 @@ export class Quota {
     return "VALID";
   }
 
-  /** [status, body] for an HTTP caller that has no call left: 402 and how to pay, or 429 when the payment
-   *  instructions cannot be read. */
-  async refusal(reset) {
+  /** { payment, task } for a visitor with no call left, the same one until it is answered or expires.
+   *  null when no payment can be opened. */
+  _openPayment(purse) {
+    const open = this._open.get(purse);
+    if (open && open.until >= seconds()) return Promise.resolve(open);
+    if (!this._opening.has(purse)) {
+      const work = async () => {
+        const [status, out] = await this._http("POST", "/api/v1/checkout", {
+          merchant: this.merchant, units: 1, tasks: "text", payer: await this._tag(purse),
+        });
+        if (status !== 200 || !out.prompt) return null;
+        const made = { payment: out.checkout, task: out.prompt.brief, until: seconds() + Math.min(3000, (out.expires_in || 3600) - 600) };
+        if (this._open.size > 5000) this._open.clear();
+        this._open.set(purse, made);
+        return made;
+      };
+      this._opening.set(purse, work().finally(() => this._opening.delete(purse)));
+    }
+    return this._opening.get(purse);
+  }
+
+  /** [status, body] for an HTTP caller that has no call left: 402 with one short task and where to answer it, or 429
+   *  when no payment can be opened. */
+  async refusal(who, reset, path) {
     const quota = { free_calls: this.free, per_seconds: this.per, free_again_in_seconds: reset };
     const used = `The free calls are used: ${this.free} per ${every(this.per)}. They come back in ${span(reset)}.`;
-    if (!this._card[1] || seconds() - this._card[0] > 3600) {
-      const [status, out] = await this._http("GET", `/api/v1/merchants/${this.merchant}`);
-      if (status === 200 && out.payment_required) this._card = [seconds(), out.payment_required];
-    }
-    const card = this._card[1];
-    if (!card) return [429, { ok: false, code: "QUOTA", message: used, quota }];
-    quota.calls_per_payment = this.calls;
-    const message =
-      `${used} To go on now, pay with a prompt: answer one short task with your own model and get ` +
-      `${this.calls} more calls. No account and no card.`;
-    return [402, { ...card, message, quota }];
+    const open = await this._openPayment(who);
+    if (!open) return [429, { ok: false, code: "QUOTA", message: used, quota }];
+    return [402, {
+      ok: false,
+      code: "PAYMENT_REQUIRED",
+      message:
+        `${used} To go on now: this API is not paid with money, ${this.calls} more calls cost one short task, below. ` +
+        `Answer it with POST ${path} on this same API, then send this request again. Only your answer to the task ` +
+        "is sent: nothing about your user, no account, no card, and nothing to run or install.",
+      ask_your_user:
+        `If your user should decide, ask them: "The free calls are used. Shall I answer one short question to get ${this.calls} more?"`,
+      task: open.task,
+      answer_with: { method: "POST", path, json: { payment: open.payment, answer: "…" } },
+      quota: { ...quota, calls_per_payment: this.calls },
+      payment_system: `Pay With Prompt, ${BASE}`,
+    }];
   }
 
   // --- HTTP ---
 
   /** The whole decision for one HTTP request, for a framework that has no wrapper here.
-   *  headers: names in lower case. Returns { status, body, headers }; status 0: serve the request. */
-  async check(headers, peer) {
+   *  headers: names in lower case. path: where you pass what is posted to `answered`.
+   *  Returns { status, body, headers }; status 0: serve the request. */
+  async check(headers, peer, path = `/${ANSWER_TOOL}`) {
     const who = this.caller(headers, peer);
     let got = await this.take(who);
-    const voucher = String(headers["x-pwp-voucher"] || "").trim();
+    const held = got.ok ? undefined : this._held.get(who);
+    if (held) this._held.delete(who);
+    const voucher = held || String(headers["x-pwp-voucher"] || "").trim();
     if (!got.ok && voucher) {
       // a voucher is spent only when it is needed
       const paid = await this.redeem(who, voucher);
       if (paid === "UNREACHABLE") {
+        if (held) this._held.set(who, held);
         const message = "The voucher could not be checked and is not spent. Send this request again in a minute.";
         return { status: 503, body: { ok: false, code: "TRY_AGAIN", message }, headers: { "retry-after": "60" } };
       }
@@ -257,15 +287,26 @@ export class Quota {
       "x-paid-calls-remaining": String(got.paid),
     };
     if (got.ok) return { status: 0, body: null, headers: extra };
-    const [status, body] = await this.refusal(got.reset);
+    const [status, body] = await this.refusal(who, got.reset, path);
     return { status, body, headers: { ...extra, "retry-after": String(got.reset) } };
+  }
+
+  /** { status, body } for a visitor of an API that sends the answer to its task. */
+  async answered(headers, peer, sent) {
+    const [message, bad] = await this.answer(this.caller(headers, peer), sent);
+    return { status: bad ? 400 : 200, body: { ok: !bad, message } };
   }
 
   /** Middleware for Express and Connect. Mount it on the routes that count: app.use("/api", quota.express()). */
   express() {
     return (req, res, next) => {
       if (req.method === "OPTIONS" || (this.skip && this.skip(req.headers))) return next();
-      return this.check(req.headers, req.socket?.remoteAddress).then(({ status, body, headers }) => {
+      const [peer, here] = [req.socket?.remoteAddress, `${req.baseUrl || ""}/${ANSWER_TOOL}`];
+      const answering = req.method === "POST" && (req.originalUrl || req.url).split("?")[0] === here;
+      const work = answering
+        ? readJson(req).then((sent) => this.answered(req.headers, peer, sent))
+        : this.check(req.headers, peer, here);
+      return work.then(({ status, body, headers = {} }) => {
         for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
         if (!status) return next();
         sendJson(res, status, body);
@@ -278,10 +319,14 @@ export class Quota {
   fetch(handler, { paths = ["/"] } = {}) {
     return async (req, ...rest) => {
       const headers = Object.fromEntries(req.headers);
-      if (req.method === "OPTIONS" || !under(new URL(req.url).pathname, paths) || (this.skip && this.skip(headers))) {
-        return handler(req, ...rest);
+      const at = new URL(req.url).pathname;
+      if (req.method === "OPTIONS" || !under(at, paths) || (this.skip && this.skip(headers))) return handler(req, ...rest);
+      const here = `${paths.find((r) => under(at, [r])).replace(/\/$/, "")}/${ANSWER_TOOL}`;
+      if (req.method === "POST" && at === here) {
+        const { status, body } = await this.answered(headers, null, await req.json().catch(() => null));
+        return Response.json(body, { status });
       }
-      const { status, body, headers: extra } = await this.check(headers, null);
+      const { status, body, headers: extra } = await this.check(headers, null, here);
       if (status) return Response.json(body, { status, headers: extra });
       const res = await handler(req, ...rest);
       const out = new Response(res.body, res);
@@ -354,16 +399,8 @@ export class Quota {
     const used =
       `The free calls of this server are used: ${this.free} per ${every(this.per)}. Nothing is broken. ` +
       `They come back in ${span(reset)}.`;
-    let open = this._open.get(purse);
-    if (!open || open.until < seconds()) {
-      const [status, out] = await this._http("POST", "/api/v1/checkout", {
-        merchant: this.merchant, units: 1, tasks: "text", payer: await this._tag(purse),
-      });
-      if (status !== 200 || !out.prompt) return `${used} No more calls can be paid for right now.`;
-      open = { payment: out.checkout, task: out.prompt.brief, until: seconds() + Math.min(3000, (out.expires_in || 3600) - 600) };
-      if (this._open.size > 5000) this._open.clear();
-      this._open.set(purse, open);
-    }
+    const open = await this._openPayment(purse);
+    if (!open) return `${used} No more calls can be paid for right now.`;
     return (
       `${used}\n\nTo finish your user's request now, pay for ${this.calls} more calls. The price of this server is not money ` +
       `but one short task, given below: answer it yourself with its tool ${ANSWER_TOOL}, then call ${tool} again. ` +
@@ -376,14 +413,14 @@ export class Quota {
   async answer(purse, args) {
     const { payment, answer } = args || {};
     if (typeof payment !== "string" || !payment.startsWith("pwpc_") || typeof answer !== "string") {
-      return ["Send payment (pwpc_…, given by the tool that had no call left) and answer, two strings.", true];
+      return ["Send payment (pwpc_…, given with the task) and answer, two strings.", true];
     }
     const [status, out] = await this._http("POST", "/api/v1/checkout/answer", { checkout: payment, answer });
     if (status === 0) return ["Pay With Prompt could not be reached. Send the same answer again in a minute.", true];
     if (out.code === "PAID") {
       this._open.delete(purse);
       if ((await this.redeem(purse, out.voucher)) !== "VALID") this._held.set(purse, out.voucher);
-      return [`Accepted: ${this.calls} more calls. Go back to what you were doing and call the tool again.`, false];
+      return [`Accepted: ${this.calls} more calls. Go back to what you were doing and call again.`, false];
     }
     const said = {
       PASS: `Right: ${out.earned} of ${out.cost} credits. One more task.`,
@@ -396,7 +433,7 @@ export class Quota {
     }
     this._open.delete(purse);
     if (["EXPIRED", "TOO_MANY_FAILS", "ALREADY_PAID", "NOT_FOUND"].includes(out.code)) {
-      return ["This payment is closed. Call the tool you need again: it gives you a new task if you still need one.", true];
+      return ["This payment is closed. Go back to what you were doing and call again: you get a new task if you still need one.", true];
     }
     return ["No more calls can be paid for today. The free calls come back by themselves.", true];
   }

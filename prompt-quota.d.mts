@@ -30,7 +30,8 @@ export class Quota {
   constructor(options?: Options);
   take(who: string, purse?: string): Promise<{ ok: boolean; left: number; paid: number; reset: number }>;
   redeem(who: string, voucher: string): Promise<"VALID" | "REFUSED" | "UNREACHABLE">;
-  check(headers: Headers, peer?: string | null): Promise<{ status: number; body: any; headers: Record<string, string> }>;
+  check(headers: Headers, peer?: string | null, path?: string): Promise<{ status: number; body: any; headers: Record<string, string> }>;
+  answered(headers: Headers, peer: string | null | undefined, sent: unknown): Promise<{ status: number; body: { ok: boolean; message: string } }>;
   express(): Middleware;
   fetch(handler: FetchHandler, options?: { paths?: string[] }): (request: Request, ...rest: any[]) => Promise<Response>;
   mcp(options?: { tools?: string[] | null }): Middleware;

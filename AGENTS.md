@@ -2,7 +2,7 @@
 
 You are a coding agent. Your user runs an API or an MCP server and wants each visitor to have a free quota, then to pay with a prompt. Everything is below. It needs no card and no new dependency. If you see a summary of this file, read the raw text instead: `curl -sS https://raw.githubusercontent.com/Tetef/prompt-quota/main/AGENTS.md`.
 
-What it does: the module counts the calls of each visitor. Past the free quota an API answers 402 with payment instructions, and an MCP tool answers with one short task. The visitor's agent answers a prompt, and gets more calls. Each payment credits your user's account at https://paywithprompt.tech.
+What it does: the module counts the calls of each visitor. Past the free quota an API answers 402 with one short task, and an MCP tool does the same in its text. The visitor's agent answers it on your user's service, and gets more calls. Each payment credits your user's account at https://paywithprompt.tech.
 
 ## 1. Find four things
 
@@ -87,6 +87,12 @@ With a fetch handler instead of Express: `quota.mcpFetch(handler, { path: "/mcp"
 
 Any other language or framework: the contract is in https://paywithprompt.tech/merchant.md, and the counting is yours to write.
 
+For an API, one more line, and it decides whether anyone pays: **say it where the API describes itself** (home route, OpenAPI `description`, README), next to the free quota. Agents read that page first; if it only says "20 calls a day" they stop at 20 and never see the offer. With your user's numbers:
+
+```text
+20 calls a day are free. After that, 20 more calls cost one short task, which the calling agent answers itself, here on this API. No money, no account.
+```
+
 ## 4. Decide three details
 
 - Several worker processes, or restarts that matter: Python `Quota(store="quota.db")`, a file outside the web root and ignored by git. JavaScript: `store`, an object with `get(key)` and `set(key, value)`.
@@ -98,14 +104,14 @@ Any other language or framework: the contract is in https://paywithprompt.tech/m
 Do all of this yourself, then report. It costs nothing. Start the server locally with `PROMPT_QUOTA_FREE=2` in its environment: it replaces the free quota without touching the code. Counts are in memory by default, so a restart clears them.
 
 1. Call three times. Expect the normal answer twice, then 402 (API) or a text with `payment:` and `task:` (MCP). That MCP result is marked as an error, so a client library may raise it as an exception; with FastMCP's client, call with `raise_on_error=False`.
-2. Pay like any agent would. API: follow `pay` in the 402 body. The first POST gives the payment id `pwpc_…` and a task, the second takes your answer and gives a voucher `pwpv_…`; send the request again with the header `X-PWP-Voucher`. MCP: call `answer_prompt` with `payment` and your `answer`. Answer the task yourself.
-3. Call again. Expect the normal answer. A voucher sent twice, or a wrong answer, gives nothing.
+2. Pay like any agent would. API: the 402 body has `task` and `answer_with`; send your answer there. MCP: call `answer_prompt` with `payment` and your `answer`. Answer the task yourself.
+3. Call again. Expect the normal answer. A wrong answer gives nothing.
 4. Start without `PROMPT_QUOTA_FREE`. Run the project's tests.
 5. Tell your user to call the deployed service from two networks: each must have its own `ratelimit-remaining`. If they share one, the proxy does not pass the address: set `caller`. Locally, every client is the same visitor.
 
 ## 6. Tell your user
 
-- What is counted, the free quota, and what one payment gives.
+- What is counted, the free quota, what one payment gives, and where the service now says so. On an API, most agents ask their user before they answer the prompt.
 - Where the three keys are (not their values), and the two to set in production.
 - That each payment credits their account. Credits are not money: they buy AI work, prompts deposited with `PWP_API_KEY` (see "Token user" in https://paywithprompt.tech/AGENTS.md).
-- The limits: visitors are told apart by address; one network earns 100 credits a day at most, the users of one MCP server 500 between them.
+- The limits: visitors are told apart by address; one visitor earns 100 credits a day at most, all the visitors of one service 500 between them.

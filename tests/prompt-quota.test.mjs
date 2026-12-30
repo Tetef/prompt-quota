@@ -83,6 +83,21 @@ test("the 402 says how to wait and how to pay", async () => {
   const { status: code, body, headers } = await quota({ free: 0 }).check({}, A);
   assert.deepEqual([code, body.code, body.quota.calls_per_payment, headers["ratelimit-remaining"]], [402, "PAYMENT_REQUIRED", 3, "0"]);
   assert.match(body.message, /0 per 2 min/);
+  assert.deepEqual([body.task, body.answer_with.path], ["2 + 2, digits only.", "/answer_prompt"]);
+  assert.match(body.ask_your_user, /Shall I/);
+  assert.doesNotMatch(JSON.stringify(body), /permission/); // whether to ask is for the agent and its user to say
+});
+
+test("the visitor answers here, and ten refusals open one payment", async () => {
+  const q = quota({ free: 0 });
+  const bodies = await Promise.all(Array.from({ length: 10 }, async () => (await q.check({}, A)).body));
+  assert.equal(new Set(bodies.map((b) => b.answer_with.json.payment)).size, 1);
+  const { payment } = bodies[0].answer_with.json;
+  assert.equal((await q.answered({}, A, { payment, answer: "5" })).status, 400);
+  assert.equal((await q.answered({}, A, null)).status, 400);
+  assert.equal((await q.answered({}, A, { payment, answer: "4" })).status, 200);
+  assert.deepEqual(await times(4, () => status(q)), [0, 0, 0, 402]);
+  assert.equal(await status(q, {}, B), 402);
 });
 
 test("when Pay With Prompt is down the free calls still work", async () => {
@@ -100,6 +115,10 @@ test("express: headers, 402, preflight left alone", async () => {
   const first = await fetch(url);
   assert.deepEqual([first.status, first.headers.get("ratelimit-remaining")], [200, "1"]);
   assert.deepEqual([(await fetch(url)).status, (await fetch(url)).status, (await fetch(url, { method: "OPTIONS" })).status], [200, 402, 200]);
+  const ask = (await (await fetch(url)).json()).answer_with;
+  const sent = JSON.stringify({ ...ask.json, answer: "4" });
+  assert.equal((await fetch(new URL(ask.path, url), { method: "POST", body: sent })).status, 200);
+  assert.equal((await fetch(url)).status, 200);
   app.close();
 });
 
@@ -108,7 +127,13 @@ test("fetch: only the given paths, and the response keeps its own headers", asyn
   const get = (path) => handler(new Request(`https://example.org${path}`, { headers: { "x-forwarded-for": A } }));
   const first = await get("/api/x");
   assert.deepEqual([first.status, first.headers.get("x-mine"), first.headers.get("ratelimit-limit")], [200, "1", "1"]);
-  assert.deepEqual([(await get("/api/x")).status, (await get("/apixel")).status], [402, 200]);
+  const refused = await get("/api/x");
+  assert.deepEqual([refused.status, (await get("/apixel")).status], [402, 200]);
+  const ask = (await refused.json()).answer_with;
+  assert.equal(ask.path, "/api/answer_prompt");
+  const [body, head] = [JSON.stringify({ ...ask.json, answer: "4" }), { "x-forwarded-for": A }];
+  assert.equal((await handler(new Request(`https://example.org${ask.path}`, { method: "POST", body, headers: head }))).status, 200);
+  assert.equal((await get("/api/x")).status, 200);
 });
 
 test("mcp: the whole exchange", async () => {

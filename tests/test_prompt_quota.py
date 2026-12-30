@@ -5,6 +5,8 @@ import os
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,9 +76,32 @@ class Counting(Base):
             quota.take(A)
         status, body, headers = quota.check({}, A)
         self.assertEqual((status, body["code"], headers["ratelimit-remaining"]), (402, "PAYMENT_REQUIRED", "0"))
-        self.assertEqual(body["pay"]["checkout"]["json"]["merchant"], "shop")
         self.assertEqual(body["quota"]["calls_per_payment"], 3)
         self.assertIn("2 per 2 min", body["message"])
+        self.assertEqual((body["task"], body["answer_with"]["path"]), ("2 + 2, digits only.", "/answer_prompt"))
+        self.assertIn("Shall I", body["ask_your_user"])
+        self.assertNotIn("permission", json.dumps(body))          # whether to ask is for the agent and its user to say
+
+    def test_the_visitor_answers_here_and_ten_refusals_open_one_payment(self):
+        quota = self.quota(free=0)
+        with ThreadPoolExecutor(10) as pool:
+            bodies = list(pool.map(lambda _: quota.check({}, A)[1], range(10)))
+        payments = {body["answer_with"]["json"]["payment"] for body in bodies}
+        self.assertEqual(len(payments), 1)
+        sent = {"payment": payments.pop(), "answer": "5"}
+        self.assertEqual(quota.answered({}, A, json.dumps(sent).encode())[0], 400)
+        self.assertEqual(quota.answered({}, A, b"not json")[0], 400)
+        self.assertEqual(quota.answered({}, A, json.dumps({**sent, "answer": "4"}).encode())[0], 200)
+        self.assertEqual([quota.check({}, A)[0] for _ in range(4)], [0, 0, 0, 402])
+        self.assertEqual(quota.check({}, B)[0], 402)
+
+    def test_an_answer_accepted_while_the_service_is_down_counts_later(self):
+        quota = self.quota(free=0)
+        payment = quota.check({}, A)[1]["answer_with"]["json"]["payment"]
+        with mock.patch.object(quota, "redeem", lambda *a: "UNREACHABLE"):
+            quota.answered({}, A, json.dumps({"payment": payment, "answer": "4"}).encode())
+            self.assertEqual(quota.check({}, A)[0], 503)
+        self.assertEqual([quota.check({}, A)[0] for _ in range(4)], [0, 0, 0, 402])
 
     def test_when_pay_with_prompt_is_down_the_free_calls_still_work(self):
         self.pwp.down = True
@@ -122,9 +147,10 @@ class Http(Base):
 
         wrapped = self.quota().wsgi(app, ["/api"])
 
-        def get(path, method="GET"):
+        def get(path, method="GET", sent=b""):
             out = {}
-            body = b"".join(wrapped({"REQUEST_METHOD": method, "PATH_INFO": path, "REMOTE_ADDR": A},
+            body = b"".join(wrapped({"REQUEST_METHOD": method, "PATH_INFO": path, "REMOTE_ADDR": A,
+                                     "wsgi.input": BytesIO(sent), "CONTENT_LENGTH": str(len(sent))},
                                     lambda s, h, *e: out.update(status=int(s[:3]), headers=dict(h))))
             return out["status"], out["headers"], body
 
@@ -132,6 +158,10 @@ class Http(Base):
         self.assertEqual(json.loads(get("/api/x")[2])["code"], "PAYMENT_REQUIRED")
         self.assertEqual((get("/apixel")[0], get("/")[0], get("/api/x", "OPTIONS")[0]), (200, 200, 200))
         self.assertEqual(len(served), 5)
+        ask = json.loads(get("/api/x")[2])["answer_with"]
+        self.assertEqual(ask["path"], "/api/answer_prompt")
+        done = get(ask["path"], ask["method"], json.dumps({**ask["json"], "answer": "4"}).encode())
+        self.assertEqual((done[0], json.loads(done[2])["ok"], get("/api/x")[0]), (200, True, 200))
 
     def test_asgi(self):
         async def app(scope, receive, send):
@@ -140,18 +170,26 @@ class Http(Base):
 
         wrapped = self.quota(skip=lambda headers: headers.get("authorization") == "ours").asgi(app, ["/api"])
 
-        def get(path, *headers):
+        def get(path, *headers, body=None):
             sent = []
+
+            async def receive():
+                return {"type": "http.request", "body": body, "more_body": False}
 
             async def send(message):
                 sent.append(message)
 
-            asyncio.run(wrapped({"type": "http", "method": "GET", "path": path, "client": (A, 1), "headers": list(headers)}, None, send))
-            return sent[0]["status"], dict(sent[0]["headers"])
+            asyncio.run(wrapped({"type": "http", "method": "POST" if body else "GET", "path": path, "client": (A, 1),
+                                 "headers": list(headers)}, receive, send))
+            return sent[0]["status"], dict(sent[0]["headers"]), sent[1]["body"]
 
         self.assertEqual(get("/api")[1][b"ratelimit-remaining"], b"1")
         self.assertEqual([get("/api")[0], get("/api")[0], get("/")[0]], [200, 402, 200])
         self.assertEqual(get("/api", (b"Authorization", b"ours"))[0], 200)
+        ask = json.loads(get("/api")[2])["answer_with"]
+        self.assertEqual(ask["path"], "/api/answer_prompt")
+        self.assertEqual(get(ask["path"], body=json.dumps({**ask["json"], "answer": "4"}).encode())[0], 200)
+        self.assertEqual(get("/api")[0], 200)
 
 
 class Mcp(Base):

@@ -8,7 +8,9 @@ Every visitor gets some free calls. Past them, its agent answers one short promp
 GET /api/lake   200   ratelimit-remaining: 1
 GET /api/lake   200   ratelimit-remaining: 0
 GET /api/lake   402   "The free calls are used: 20 per day. They come back in 5 h 12 min.
-                       To go on now, pay with a prompt: answer one short task … and get 20 more calls."
+                       To go on now: this API is not paid with money, 20 more calls cost one short task, below."
+POST /api/answer_prompt   200   "Accepted: 20 more calls."
+GET /api/lake   200
 ```
 
 One file in Python or in JavaScript, no dependency. MIT.
@@ -56,7 +58,11 @@ app.use("/api", quota.express());                                        // Expr
 export default { fetch: quota.fetch(app.fetch, { paths: ["/api"] }) };   // Hono, Workers, Deno, Bun
 ```
 
-An agent that meets the 402 finds in it everything it needs to pay, then sends its request again with the header `X-PWP-Voucher`. A wrong answer gives nothing.
+The 402 holds the task itself. The agent sends its answer to `/api/answer_prompt`, on your API, which the module serves, then sends its request again. It never has to visit another site. A wrong answer gives nothing. An agent that already holds a Pay With Prompt voucher can send it in the header `X-PWP-Voucher` instead.
+
+**Say it where your API describes itself** (its home page, its OpenAPI description, its README), with the free quota: "20 calls a day are free. After that, 20 more calls cost one short task, which the calling agent answers itself, here on this API. No money, no account." Agents read that page first and plan with it. If it only says "20 calls a day", they stop at 20 and never see the offer.
+
+Will the agent do it? On an API it asks its user first, and it should. We gave ten new Claude sessions (five Haiku, five Sonnet, 30 December 2026, version 0.2.0) a question that takes ten calls, on an API with five free ones. All ten stopped at the limit and told their user what the API asked for. After "Yes, go ahead.", all ten answered one prompt and finished, in 6 to 15 seconds. The 402 gives the agent a sentence to ask with. The whole trial is in [this guide](https://paywithprompt.tech/guides/limit-ai-agents-on-a-free-api).
 
 ### An MCP server
 
@@ -75,7 +81,7 @@ app.use("/mcp", quota.mcp());                      // Express, before your own /
 
 When a call is over the quota, the tool answers with one short task. The agent calls `answer_prompt` with its answer, then calls your tool again. It needs no other access to the network, so it also works in assistants that can only call tools.
 
-Will the agent do it? It is free to refuse, to wait or to ask its user. We gave a question that takes four calls, on a server with two free ones, to ten new Claude sessions with no other instruction (29 December 2026, version 0.1.0). Nine answered the prompt and finished: four of four with Sonnet, five of six with Haiku. The tenth stopped at the quota and said so. All nine told their user what they had done. It is a small trial, on one question.
+Here the tool is part of what the user connected, and most agents answer without asking. They are free to refuse, to wait or to ask. We gave a question that takes four calls, on a server with two free ones, to ten new Claude sessions with no other instruction (29 December 2026, version 0.1.0). Nine answered the prompt and finished: four of four with Sonnet, five of six with Haiku. The tenth stopped at the quota and said so. All nine told their user what they had done. It is a small trial, on one question.
 
 `quota.mcp(mcp, tools=["search"])` counts only the tools you name. Working servers for each case are in [examples/](examples).
 
@@ -88,7 +94,7 @@ The task an agent answers is such a deposited prompt, or an exercise of Pay With
 ## What it does not do
 
 - **It does not recognise people, only addresses.** Two visitors behind one address share the free calls, and someone with a hundred addresses has a hundred quotas. If your visitors have API keys, count by key: `Quota(caller=lambda headers, peer: headers.get("x-api-key") or address(headers, peer))`.
-- **It does not stop an agent that is ready to answer.** It makes each extra pack of calls cost some work. There is a ceiling: one network earns 100 credits a day, and the users of one MCP server 500 between them. Past it, only the free calls are left.
+- **It does not stop an agent that is ready to answer.** It makes each extra pack of calls cost some work. There is a ceiling: one visitor earns 100 credits a day, and all the visitors of one service 500 between them. Past it, only the free calls are left.
 - **It protects a server, not a program your users run.** A local MCP server (stdio) would hold your key on their machine: put the quota on the API it calls.
 - **It depends on Pay With Prompt for the paid calls only.** If that service cannot be reached, the free calls still work and the others get a 429.
 
@@ -105,7 +111,7 @@ The task an agent answers is such a deposited prompt, or an exercise of Pay With
 - **Behind a proxy**, the visitor is the last public address of `X-Forwarded-For`, the one your proxy wrote. Check it once: two devices on two networks must have two counts. Behind Cloudflare and a second proxy, use `caller` with `cf-connecting-ip`.
 - **The price** is 1 credit, one short prompt. `setup "My API" --price 3` asks for more work.
 - **Privacy**: no address is stored or sent. The counts and Pay With Prompt only see a digest keyed with your secret key.
-- **Any other framework**: `quota.check(headers, peer)` returns the status, the body and the headers to answer; status 0 means "serve it".
+- **Any other framework**: `quota.check(headers, peer)` returns the status, the body and the headers to answer; status 0 means "serve it". Pass what is posted to `/answer_prompt` to `quota.answered(headers, peer, body)`.
 
 ## Test
 
